@@ -447,8 +447,85 @@ namespace sph
 		std::vector<VkPhysicalDevice> physical_devices(physical_device_count);
 		vkEnumeratePhysicalDevices(instance_handle, &physical_device_count, physical_devices.data());
 
-		// select first device and set it as the device used throughout the program
-		physical_device_handle = physical_devices[0];
+		// score each enumerated device and pick the best suitable one (preferring discrete GPUs)
+		auto score_device = [&](VkPhysicalDevice device) -> int64_t
+		{
+			uint32_t queue_family_count = 0;
+			vkGetPhysicalDeviceQueueFamilyProperties(device, &queue_family_count, NULL);
+			std::vector<VkQueueFamilyProperties> queue_families(queue_family_count);
+			vkGetPhysicalDeviceQueueFamilyProperties(device, &queue_family_count, queue_families.data());
+
+			bool has_suitable_queue = false;
+			for (uint32_t i = 0; i < queue_family_count; i++)
+			{
+				VkBool32 presentation_support = VK_FALSE;
+				vkGetPhysicalDeviceSurfaceSupportKHR(device, i, surface_handle, &presentation_support);
+				if (queue_families[i].queueCount > 0 &&
+					(queue_families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) &&
+					(queue_families[i].queueFlags & VK_QUEUE_COMPUTE_BIT) &&
+					presentation_support)
+				{
+					has_suitable_queue = true;
+					break;
+				}
+			}
+			if (!has_suitable_queue)
+			{
+				return -1;
+			}
+
+			VkPhysicalDeviceProperties props{};
+			vkGetPhysicalDeviceProperties(device, &props);
+
+			int64_t score = 0;
+			switch (props.deviceType)
+			{
+			case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU:
+				score += 100000;
+				break;
+			case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU:
+				score += 10000;
+				break;
+			case VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU:
+				score += 1000;
+				break;
+			case VK_PHYSICAL_DEVICE_TYPE_CPU:
+				score += 100;
+				break;
+			default:
+				score += 10;
+				break;
+			}
+
+			VkPhysicalDeviceMemoryProperties mem_props{};
+			vkGetPhysicalDeviceMemoryProperties(device, &mem_props);
+			for (uint32_t i = 0; i < mem_props.memoryHeapCount; i++)
+			{
+				if (mem_props.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+				{
+					score += static_cast<int64_t>(mem_props.memoryHeaps[i].size / (1024ULL * 1024ULL));
+				}
+			}
+
+			return score;
+		};
+
+		VkPhysicalDevice best_device = VK_NULL_HANDLE;
+		int64_t best_score = -1;
+		for (VkPhysicalDevice device : physical_devices)
+		{
+			int64_t score = score_device(device);
+			if (score > best_score)
+			{
+				best_score = score;
+				best_device = device;
+			}
+		}
+		if (best_device == VK_NULL_HANDLE)
+		{
+			throw std::runtime_error("unable to find a suitable device with vulkan support");
+		}
+		physical_device_handle = best_device;
 
 		// get this device properties and features
 		vkGetPhysicalDeviceProperties(physical_device_handle, &physical_device_properties);
